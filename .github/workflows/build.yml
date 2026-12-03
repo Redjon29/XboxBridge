@@ -37,6 +37,8 @@ jobs:
           if ($report -notmatch 'Guest host exit code: [1-9][0-9]*') {
             throw "Packaged tester did not report the missing guest"
           }
+          Write-Host 'Packaged tester passed success and missing-guest checks.'
+          exit 0
       - uses: actions/upload-artifact@v4
         with:
           name: XboxBridge-v1.0-win-x64
