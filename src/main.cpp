@@ -73,11 +73,19 @@ bool gpu_test(ID3D12Device* d) {
     down->Unmap(0,&empty);
     return ok;
 }
+bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible);
+
 int main(int argc,char** argv) {
-    bool test=argc==2 && std::string(argv[1])=="--self-test";
-    if(argc>2 || (argc==2 && !test)) { std::cerr<<"Usage: XboxBridge [--self-test]\n"; return 2; }
+    const std::string mode = argc == 2 ? argv[1] : "";
+    const bool test = mode == "--self-test";
+    const bool triangle = mode == "--triangle";
+    const bool warp = mode == "--triangle-test-warp";
+    if (argc > 2 || (argc == 2 && !test && !triangle && !warp)) {
+        std::cerr << "Usage: XboxBridge [--self-test | --triangle | --triangle-test-warp]\n";
+        return 2;
+    }
     try {
-        std::cout<<"XboxBridge 0.3 | Windows host lab\n";
+        std::cout<<"XboxBridge 0.4 | Windows host lab\n";
         int regs[4]{}; char cpu[49]{};
         __cpuid(regs,static_cast<int>(0x80000000u));
         if(static_cast<unsigned>(regs[0])>=0x80000004u)
@@ -90,8 +98,17 @@ int main(int argc,char** argv) {
         std::cout<<"CPU: "<<cpu<<" | logical threads: "<<si.dwNumberOfProcessors<<"\n";
         if(GlobalMemoryStatusEx(&mem))
             std::cout<<"RAM GiB: "<<mem.ullTotalPhys/1073741824.0<<"\n";
-        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"DXGI");
+        if (warp) {
+            ComPtr<IDXGIAdapter> adapter;
+            check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "Find WARP adapter");
+            ComPtr<ID3D12Device> device;
+            check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
+                                   IID_PPV_ARGS(&device)), "Create WARP D3D12 device");
+            std::cout << "Triangle adapter: WARP (software)\n";
+            return run_triangle(device.Get(), factory.Get(), false) ? 0 : 5;
+        }
         ComPtr<ID3D12Device> selected; SIZE_T best=0;
         for(UINT i=0;;++i) {
             ComPtr<IDXGIAdapter1> adapter;
@@ -114,8 +131,9 @@ int main(int argc,char** argv) {
                 selected=device; best=desc.DedicatedVideoMemory;
             }
         }
-        if(!test) { std::cout<<"Probe complete. No Xbox OS or game loaded.\n"; return 0; }
+        if(!test && !triangle) { std::cout<<"Probe complete. No Xbox OS or game loaded.\n"; return 0; }
         if(!selected) { std::cerr<<"No hardware D3D12 device\n"; return 3; }
+        if (triangle) return run_triangle(selected.Get(), factory.Get(), true) ? 0 : 5;
         bool ok=gpu_test(selected.Get());
         std::cout<<"GPU round-trip: "<<(ok?"PASS":"FAIL")<<"\n"; return ok?0:4;
     } catch(const std::exception& e){ std::cerr<<e.what()<<"\n"; return 1; }

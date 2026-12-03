@@ -1,8 +1,25 @@
 # XboxBridge
 Laboratoire expérimental Windows x64. Aucun firmware, clé, jeu ou SDK propriétaire inclus. Ce projet ne lance pas encore de jeu Xbox et ne modifie pas l'identité de la machine.
 
-## V0.3
-Extraire le ZIP puis double-cliquer sur Tester.cmd. Le rapport est enregistré dans rapport.txt.
+## V0.4
+
+Extraire l’artefact `XboxBridge-v0.4-win-x64` de GitHub Actions et double-cliquer sur `Tester.cmd`. Le testeur exécute les diagnostics V0.3, ouvre la fenêtre D3D12, puis affiche le rapport après fermeture de la fenêtre. `rapport.txt` contient les valeurs RGBA des pixels contrôlés et les codes de sortie. `XboxBridge.exe --triangle` lance uniquement la démo sur un GPU matériel compatible D3D12 FL12_0.
+
+Le triangle cyan est dessiné sur fond noir par un appel `DrawInstanced`. Avant la présentation Win32, la même image est copiée vers un tampon de lecture. Après attente de la fence, le programme vérifie trois pixels à l’intérieur et trois à l’extérieur du triangle, tous éloignés des bords. Le test `XboxBridge.exe --triangle-test-warp` utilise le même rendu et la même vérification sur une cible hors écran avec le rasteriseur logiciel WARP. Il fonctionne en CI sans fenêtre ni GPU physique.
+
+### Comparaison des exemples publics Microsoft
+
+| Étape | Xbox GDK SimpleTriangle | PC SimpleTriangleDesktop |
+| --- | --- | --- |
+| Création du périphérique | `D3D12XboxCreateDevice` avec des paramètres Xbox | `D3D12CreateDevice` |
+| Géométrie | Tampon de sommets statique et pipeline D3D12 | Tampon de sommets statique et pipeline D3D12 |
+| Présentation | `PresentX` sur la file de commandes | Chaîne DXGI via `CreateSwapChainForHwnd`, puis `Present` |
+
+XboxBridge utilise les interfaces PC et génère les positions avec `SV_VertexID`. Le test valide le rendu Windows et la copie des pixels. Aucun binaire Xbox n’a été exécuté.
+
+Sources Microsoft [catalogue](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/gdk-samples-list.md), [Xbox](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/IntroGraphics/SimpleTriangle/DeviceResources.cpp), [PC](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/IntroGraphics/SimpleTriangleDesktop/DeviceResources.cpp), [lecture D3D12](https://learn.microsoft.com/en-us/windows/win32/direct3d12/readback-data-using-heaps).
+
+## Tests conservés de la V0.3
 - Diagnostic GPU et transfert de 4096 octets.
 - Analyse statique des imports PE32+ du module BridgeGuest.dll.
 - BridgeHost charge le module synthétique BridgeGuest.dll compilé séparément avec le chargeur standard Windows.

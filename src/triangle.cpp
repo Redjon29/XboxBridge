@@ -1,0 +1,274 @@
+#include <windows.h>
+#include <d3d12.h>
+#include <d3dcompiler.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <array>
+#include <iostream>
+#include <stdexcept>
+
+using Microsoft::WRL::ComPtr;
+void check(HRESULT hr, const char* step);
+ComPtr<ID3D12Resource> buffer(ID3D12Device*, D3D12_HEAP_TYPE,
+                             D3D12_RESOURCE_STATES, UINT64);
+
+namespace {
+constexpr UINT width = 640;
+constexpr UINT height = 360;
+constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr float background[] = {0, 0, 0, 1};
+constexpr char shader[] = R"(
+float4 VS(uint id : SV_VertexID) : SV_Position {
+    const float2 positions[3] = {
+        float2(0, 0.75), float2(0.75, -0.75), float2(-0.75, -0.75)
+    };
+    return float4(positions[id], 0, 1);
+}
+float4 PS() : SV_Target {
+    return float4(0, 1, 1, 1);
+}
+)";
+
+ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
+    ComPtr<ID3DBlob> bytecode, errors;
+    const auto hr = D3DCompile(shader, sizeof(shader) - 1, "triangle", nullptr,
+                               nullptr, entry, profile, D3DCOMPILE_ENABLE_STRICTNESS,
+                               0, &bytecode, &errors);
+    if (FAILED(hr) && errors)
+        std::cerr << static_cast<const char*>(errors->GetBufferPointer()) << '\n';
+    check(hr, entry);
+    return bytecode;
+}
+
+ComPtr<ID3D12PipelineState> pipeline(ID3D12Device* device, ID3D12RootSignature* root) {
+    auto vs = compile("VS", "vs_5_0");
+    auto ps = compile("PS", "ps_5_0");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = root;
+    desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    desc.BlendState.RenderTarget[0] = {
+        FALSE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+        D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+        D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL
+    };
+    desc.SampleMask = UINT_MAX;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.RasterizerState.DepthClipEnable = TRUE;
+    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    desc.DepthStencilState.FrontFace = {
+        D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
+        D3D12_COMPARISON_FUNC_ALWAYS
+    };
+    desc.DepthStencilState.BackFace = desc.DepthStencilState.FrontFace;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = format;
+    desc.SampleDesc.Count = 1;
+    ComPtr<ID3D12PipelineState> result;
+    check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&result)), "Triangle pipeline");
+    return result;
+}
+
+LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+struct Window {
+    HWND handle = nullptr;
+
+    void create() {
+        const auto instance = GetModuleHandleW(nullptr);
+        const wchar_t name[] = L"XboxBridgeTriangle";
+        WNDCLASSW cls{};
+        cls.lpfnWndProc = window_proc;
+        cls.hInstance = instance;
+        cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        cls.lpszClassName = name;
+        if (!RegisterClassW(&cls)) throw std::runtime_error("Register triangle window");
+        constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        RECT rect{0, 0, width, height};
+        if (!AdjustWindowRect(&rect, style, FALSE))
+            throw std::runtime_error("Adjust triangle window");
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.4 - D3D12", style,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
+                                  rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
+        if (!handle) throw std::runtime_error("Create triangle window");
+    }
+
+    ~Window() {
+        if (handle && IsWindow(handle)) DestroyWindow(handle);
+    }
+};
+
+void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
+                D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+    list->ResourceBarrier(1, &barrier);
+}
+
+bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout,
+                   UINT64 bytes) {
+    void* mapped = nullptr;
+    const D3D12_RANGE read{0, static_cast<SIZE_T>(bytes)};
+    check(readback->Map(0, &read, &mapped), "Map triangle readback");
+    using Pixel = std::array<unsigned char, 4>;
+    constexpr Pixel cyan{0, 255, 255, 255};
+    constexpr Pixel black{0, 0, 0, 255};
+    struct Sample { UINT x, y; Pixel expected; };
+    constexpr Sample samples[] = {
+        {320, 100, cyan}, {240, 240, cyan}, {400, 240, cyan},
+        {16, 16, black}, {624, 180, black}, {320, 340, black}
+    };
+    const auto* image = static_cast<const unsigned char*>(mapped) + layout.Offset;
+    bool ok = true;
+    for (const auto& sample : samples) {
+        const auto* p = image + sample.y * layout.Footprint.RowPitch + sample.x * 4;
+        const Pixel pixel{p[0], p[1], p[2], p[3]};
+        const bool matches = pixel == sample.expected;
+        ok &= matches;
+        std::cout << "Pixel (" << sample.x << ", " << sample.y << "): "
+                  << +p[0] << ' ' << +p[1] << ' ' << +p[2] << ' ' << +p[3]
+                  << (matches ? " PASS\n" : " FAIL\n");
+    }
+    const D3D12_RANGE written{0, 0};
+    readback->Unmap(0, &written);
+    return ok;
+}
+}
+
+bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
+    Window window;
+    ComPtr<IDXGISwapChain1> swap;
+    ComPtr<ID3D12Resource> target;
+    ComPtr<ID3D12CommandQueue> queue;
+    D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "Triangle queue");
+    if (visible) {
+        window.create();
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        check(factory->CreateSwapChainForHwnd(queue.Get(), window.handle, &desc,
+                                              nullptr, nullptr, &swap), "Triangle swap chain");
+        check(factory->MakeWindowAssociation(window.handle, DXGI_MWA_NO_ALT_ENTER),
+              "Triangle window association");
+        check(swap->GetBuffer(0, IID_PPV_ARGS(&target)), "Triangle back buffer");
+    } else {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width;
+        desc.Height = height;
+        desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                 D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&target)),
+              "Offscreen triangle target");
+    }
+
+    D3D12_ROOT_SIGNATURE_DESC root_desc{};
+    ComPtr<ID3DBlob> signature;
+    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
+                                      &signature, nullptr), "Serialize triangle root signature");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, signature->GetBufferPointer(),
+          signature->GetBufferSize(), IID_PPV_ARGS(&root)), "Triangle root signature");
+    const auto pso = pipeline(device, root.Get());
+    D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{};
+    rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    rtv_desc.NumDescriptors = 1;
+    ComPtr<ID3D12DescriptorHeap> rtv_heap;
+    check(device->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&rtv_heap)), "Triangle RTV heap");
+    const auto rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateRenderTargetView(target.Get(), nullptr, rtv);
+
+    const auto target_desc = target->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT64 bytes = 0;
+    device->GetCopyableFootprints(&target_desc, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
+    const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK,
+                                 D3D12_RESOURCE_STATE_COPY_DEST, bytes);
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    check(device->CreateCommandAllocator(queue_desc.Type, IID_PPV_ARGS(&allocator)),
+          "Triangle allocator");
+    check(device->CreateCommandList(0, queue_desc.Type, allocator.Get(), pso.Get(),
+                                    IID_PPV_ARGS(&list)), "Triangle command list");
+    check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "Triangle fence");
+
+    if (visible)
+        transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_PRESENT,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
+    const D3D12_RECT scissor{0, 0, width, height};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->ClearRenderTargetView(rtv, background, 0, nullptr);
+    list->SetGraphicsRootSignature(root.Get());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->DrawInstanced(3, 1, 0, 0);
+
+    transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+               D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource = target.Get();
+    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = readback.Get();
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    destination.PlacedFootprint = layout;
+    list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    if (visible)
+        transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                   D3D12_RESOURCE_STATE_PRESENT);
+
+    check(list->Close(), "Close triangle command list");
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!event) throw std::runtime_error("Create triangle fence event");
+    ID3D12CommandList* commands[] = {list.Get()};
+    queue->ExecuteCommandLists(1, commands);
+    HRESULT hr = queue->Signal(fence.Get(), 1);
+    if (SUCCEEDED(hr)) hr = fence->SetEventOnCompletion(1, event);
+    const DWORD wait = SUCCEEDED(hr) ? WaitForSingleObject(event, 15000) : WAIT_FAILED;
+    CloseHandle(event);
+    check(hr, "Signal triangle fence");
+    if (wait != WAIT_OBJECT_0) throw std::runtime_error("Triangle fence wait failed or timed out");
+    check(device->GetDeviceRemovedReason(), "Triangle device status");
+    const bool ok = verify_pixels(readback.Get(), layout, bytes);
+    std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
+
+    if (visible) {
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.4 - Pixel readback PASS"
+                                        : L"XboxBridge V0.4 - Pixel readback FAIL");
+        ShowWindow(window.handle, SW_SHOW);
+        check(swap->Present(1, 0), "Present triangle");
+        MSG message{};
+        BOOL result;
+        while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (result == -1) throw std::runtime_error("Triangle window message loop");
+    }
+    return ok;
+}
