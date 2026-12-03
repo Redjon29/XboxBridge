@@ -48,7 +48,8 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
     return bytecode;
 }
 
-ComPtr<ID3D12PipelineState> pipeline(ID3D12Device* device, ID3D12RootSignature* root) {
+ComPtr<ID3D12PipelineState> pipeline(ID3D12Device* device, ID3D12RootSignature* root,
+                                     bool depth_enabled) {
     auto vs = compile("VS", "vs_5_0");
     auto ps = compile("PS", "ps_5_0");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
@@ -64,7 +65,7 @@ ComPtr<ID3D12PipelineState> pipeline(ID3D12Device* device, ID3D12RootSignature* 
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     desc.RasterizerState.DepthClipEnable = TRUE;
-    desc.DepthStencilState.DepthEnable = TRUE;
+    desc.DepthStencilState.DepthEnable = depth_enabled;
     desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     desc.DSVFormat = depth_format;
@@ -110,7 +111,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.6 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.7 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -130,7 +131,7 @@ void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
 }
 
 bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout,
-                   UINT64 bytes) {
+                   UINT64 bytes, bool depth_enabled) {
     void* mapped = nullptr;
     const D3D12_RANGE read{0, static_cast<SIZE_T>(bytes)};
     check(readback->Map(0, &read, &mapped), "Map triangle readback");
@@ -139,8 +140,10 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
     constexpr Pixel red{255, 0, 0, 255};
     constexpr Pixel black{0, 0, 0, 255};
     struct Sample { UINT x, y; Pixel expected; };
-    constexpr Sample samples[] = {
-        {320, 100, cyan}, {240, 240, cyan}, {400, 240, cyan}, {570, 305, red},
+    const Pixel overlap = depth_enabled ? cyan : red;
+    const Sample samples[] = {
+        {320, 100, overlap}, {240, 240, overlap}, {400, 240, overlap},
+        {110, 300, cyan}, {570, 305, red},
         {16, 16, black}, {624, 180, black}, {320, 340, black}
     };
     const auto* image = static_cast<const unsigned char*>(mapped) + layout.Offset;
@@ -182,8 +185,8 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
             const bool is_red = pixel == red;
             cyan_count += is_cyan;
             red_count += is_red;
-            const bool cyan_allowed = near_edge >= -margin;
-            const bool red_allowed = near_edge <= margin && far_edge >= -margin;
+            const bool cyan_allowed = near_edge >= -margin && (depth_enabled || far_edge <= margin);
+            const bool red_allowed = far_edge >= -margin && (!depth_enabled || near_edge <= margin);
             const bool black_allowed = near_edge <= margin && far_edge <= margin;
             mismatches += !(is_cyan && cyan_allowed) && !(is_red && red_allowed) &&
                           !(is_black && black_allowed);
@@ -199,7 +202,9 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
 }
 }
 
-bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
+bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
+                  bool depth_enabled) {
+    std::cout << "Depth test: " << (depth_enabled ? "enabled" : "disabled (control)") << '\n';
     Window window;
     ComPtr<IDXGISwapChain1> swap;
     ComPtr<ID3D12Resource> target;
@@ -246,7 +251,7 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     ComPtr<ID3D12RootSignature> root;
     check(device->CreateRootSignature(0, signature->GetBufferPointer(),
           signature->GetBufferSize(), IID_PPV_ARGS(&root)), "Triangle root signature");
-    const auto pso = pipeline(device, root.Get());
+    const auto pso = pipeline(device, root.Get(), depth_enabled);
     D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{};
     rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtv_desc.NumDescriptors = 1;
@@ -354,12 +359,12 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     check(hr, "Signal triangle fence");
     if (wait != WAIT_OBJECT_0) throw std::runtime_error("Triangle fence wait failed or timed out");
     check(device->GetDeviceRemovedReason(), "Triangle device status");
-    const bool ok = verify_pixels(readback.Get(), layout, bytes);
+    const bool ok = verify_pixels(readback.Get(), layout, bytes, depth_enabled);
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.6 - Pixel readback PASS"
-                                        : L"XboxBridge V0.6 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.7 - Pixel readback PASS"
+                                        : L"XboxBridge V0.7 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};
