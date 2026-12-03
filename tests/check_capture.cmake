@@ -1,0 +1,26 @@
+execute_process(COMMAND "${PROGRAM}" --triangle-capture "${IMAGE}"
+  RESULT_VARIABLE status)
+if(NOT "${status}" STREQUAL "0")
+  message(FATAL_ERROR "Triangle capture failed: ${status}")
+endif()
+
+file(SIZE "${IMAGE}" size)
+if(NOT size EQUAL 923094)
+  message(FATAL_ERROR "Unexpected BMP size: ${size}")
+endif()
+file(READ "${IMAGE}" header LIMIT 54 HEX)
+if(NOT header STREQUAL "424dd6150e000000000036000000280000008102000098feffff0100200000000000a0150e0000000000000000000000000000000000")
+  message(FATAL_ERROR "Unexpected BMP header: ${header}")
+endif()
+
+function(check_pixel x y expected)
+  math(EXPR offset "54 + (${y} * 641 + ${x}) * 4")
+  file(READ "${IMAGE}" actual OFFSET ${offset} LIMIT 4 HEX)
+  if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "BMP pixel (${x}, ${y}): got ${actual}, expected ${expected}")
+  endif()
+endfunction()
+
+check_pixel(320 100 ffff0000)
+check_pixel(570 305 0000ff00)
+check_pixel(16 16 00000000)

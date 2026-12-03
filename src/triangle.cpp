@@ -7,8 +7,10 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 using Microsoft::WRL::ComPtr;
 void check(HRESULT hr, const char* step);
@@ -111,7 +113,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.7 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.8 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -130,8 +132,41 @@ void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
     list->ResourceBarrier(1, &barrier);
 }
 
+bool save_bitmap(const char* path, const unsigned char* image, UINT row_pitch) {
+    constexpr DWORD row_bytes = width * 4;
+    BITMAPFILEHEADER file{};
+    file.bfType = 0x4D42;
+    file.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    file.bfSize = file.bfOffBits + row_bytes * height;
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = width;
+    info.biHeight = -static_cast<LONG>(height);
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biCompression = BI_RGB;
+    info.biSizeImage = row_bytes * height;
+
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) return false;
+    output.write(reinterpret_cast<const char*>(&file), sizeof(file));
+    output.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    std::array<unsigned char, row_bytes> bgrx{};
+    for (UINT y = 0; y < height; ++y) {
+        const auto* rgba = image + y * row_pitch;
+        for (UINT x = 0; x < row_bytes; x += 4) {
+            bgrx[x] = rgba[x + 2];
+            bgrx[x + 1] = rgba[x + 1];
+            bgrx[x + 2] = rgba[x];
+        }
+        output.write(reinterpret_cast<const char*>(bgrx.data()), bgrx.size());
+    }
+    output.close();
+    return static_cast<bool>(output);
+}
+
 bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout,
-                   UINT64 bytes, bool depth_enabled) {
+                   UINT64 bytes, bool depth_enabled, const char* capture_path) {
     void* mapped = nullptr;
     const D3D12_RANGE read{0, static_cast<SIZE_T>(bytes)};
     check(readback->Map(0, &read, &mapped), "Map triangle readback");
@@ -196,14 +231,18 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
               << " mismatches across " << width * height << " pixels"
               << " (row pitch " << layout.Footprint.RowPitch << " bytes)\n";
     ok &= mismatches == 0;
+    const bool write_capture = ok && capture_path;
+    const bool saved = !write_capture || save_bitmap(capture_path, image, layout.Footprint.RowPitch);
     const D3D12_RANGE written{0, 0};
     readback->Unmap(0, &written);
+    if (!saved) throw std::runtime_error(std::string("Cannot write triangle capture: ") + capture_path);
+    if (write_capture) std::cout << "Triangle capture: " << capture_path << '\n';
     return ok;
 }
 }
 
 bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
-                  bool depth_enabled) {
+                  bool depth_enabled, const char* capture_path) {
     std::cout << "Depth test: " << (depth_enabled ? "enabled" : "disabled (control)") << '\n';
     Window window;
     ComPtr<IDXGISwapChain1> swap;
@@ -359,12 +398,12 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
     check(hr, "Signal triangle fence");
     if (wait != WAIT_OBJECT_0) throw std::runtime_error("Triangle fence wait failed or timed out");
     check(device->GetDeviceRemovedReason(), "Triangle device status");
-    const bool ok = verify_pixels(readback.Get(), layout, bytes, depth_enabled);
+    const bool ok = verify_pixels(readback.Get(), layout, bytes, depth_enabled, capture_path);
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.7 - Pixel readback PASS"
-                                        : L"XboxBridge V0.7 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.8 - Pixel readback PASS"
+                                        : L"XboxBridge V0.8 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};
