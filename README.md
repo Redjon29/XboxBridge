@@ -1,22 +1,17 @@
 # XboxBridge
+Laboratoire expérimental Windows x64. Aucun firmware, clé, jeu ou SDK propriétaire inclus. Ce projet ne lance pas encore de jeu Xbox et ne modifie pas l'identité de la machine.
 
-Laboratoire expérimental de compatibilité native x64 sous Windows. Aucun firmware, clé, jeu ou SDK propriétaire inclus. Les tests utilisent uniquement des programmes synthétiques construits depuis les sources.
+## V0.2
+Extraire le ZIP et double-cliquer sur Tester.cmd. Le script exécute le diagnostic GPU V0.1 et analyse en lecture seule les imports du binaire XboxBridge lui-même. Il écrit rapport.txt à côté des exécutables.
 
-## V0.1
-- Diagnostic CPU, RAM, GPU, Direct3D 12 et budget VRAM.
-- Test réel de transfert GPU et vérification des données en retour.
-- Contrat ABI indépendant, testé avec un programme invité synthétique.
-- Compilation et tests automatisés Windows x64.
+BridgeInspect.exe accepte un fichier AMD64 PE32+ standard de 256 Mio maximum. Il ne charge ni n'exécute le fichier analysé. Les formats propriétaires, imports différés et fichiers liés ne sont pas pris en charge. Référence : https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
 
-Ce projet ne lance pas encore de jeu Xbox et ne modifie pas l'identité de la machine. Le contrat ABI est propre à XboxBridge, non celui de Microsoft.
+## Validation V0.1
+Test physique signalé par l'utilisateur : Ryzen 7 7800X3D, RX 6800 XT, D3D12 FL12_0, transfert GPU PASS (4096 octets). Ce test ne valide pas les interfaces Xbox.
 
 ## Compilation
-```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-```
-Lancer `build\Release\XboxBridge.exe` pour le diagnostic et `build\Release\XboxBridge.exe --self-test` pour tester le transfert D3D12 (nécessite un adaptateur compatible). Les résultats restent locaux.
 
-## Recherche
-XCL, OpenScarlett, OpenEra, XValkyrie : pistes indépendantes de compatibilité native. Les interfaces Direct3D 12 de la console diffèrent de celles du PC. La traduction des shaders et du modèle mémoire reste à étudier.
+Le contrat ABI est propre à XboxBridge, non celui de Microsoft.
