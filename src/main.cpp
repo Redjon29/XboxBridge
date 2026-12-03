@@ -82,16 +82,17 @@ int main(int argc,char** argv) {
     const bool depth_control = mode == "--triangle-depth-control";
     const bool capture = mode == "--triangle-capture";
     const bool repeat = mode == "--triangle-repeat-warp";
+    const bool profile = mode == "--triangle-profile";
     const bool warp = mode == "--triangle-test-warp" || depth_control || capture || repeat;
     if (argc > 3 || (argc == 3 && !triangle && !capture) ||
-        (argc == 2 && capture) || (argc >= 2 && !test && !triangle && !warp)) {
+        (argc == 2 && capture) || (argc >= 2 && !test && !triangle && !warp && !profile)) {
         std::cerr << "Usage: XboxBridge [--self-test | --triangle [BMP] | --triangle-test-warp | "
-                     "--triangle-depth-control | --triangle-capture BMP | --triangle-repeat-warp]\n";
+                     "--triangle-depth-control | --triangle-capture BMP | --triangle-repeat-warp | --triangle-profile]\n";
         return 2;
     }
     const char* capture_path = argc == 3 ? argv[2] : nullptr;
     try {
-        std::cout<<"XboxBridge 0.9 | Windows host lab\n";
+        std::cout<<"XboxBridge 0.10 | Windows host lab\n";
         int regs[4]{}; char cpu[49]{};
         __cpuid(regs,static_cast<int>(0x80000000u));
         if(static_cast<unsigned>(regs[0])>=0x80000004u)
@@ -137,8 +138,9 @@ int main(int argc,char** argv) {
                 selected=device; best=desc.DedicatedVideoMemory;
             }
         }
-        if(!test && !triangle) { std::cout<<"Probe complete. No Xbox OS or game loaded.\n"; return 0; }
+        if(!test && !triangle && !profile) { std::cout<<"Probe complete. No Xbox OS or game loaded.\n"; return 0; }
         if(!selected) { std::cerr<<"No hardware D3D12 device\n"; return 3; }
+        if (profile) return run_triangle(selected.Get(), factory.Get(), false, true, nullptr, 8) ? 0 : 5;
         if (triangle) return run_triangle(selected.Get(), factory.Get(), true, true, capture_path, 1) ? 0 : 5;
         bool ok=gpu_test(selected.Get());
         std::cout<<"GPU round-trip: "<<(ok?"PASS":"FAIL")<<"\n"; return ok?0:4;

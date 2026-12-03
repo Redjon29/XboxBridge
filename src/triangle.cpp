@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -113,7 +114,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.9 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.10 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -356,6 +357,23 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
                                     IID_PPV_ARGS(&list)), "Triangle command list");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "Triangle fence");
 
+    constexpr UINT timestamp_count = 3;
+    constexpr UINT64 timestamp_bytes = timestamp_count * sizeof(UINT64);
+    ComPtr<ID3D12QueryHeap> timestamps;
+    ComPtr<ID3D12Resource> timestamp_readback;
+    UINT64 frequency = 0;
+    if (frame_count > 1) {
+        check(queue->GetTimestampFrequency(&frequency), "Triangle timestamp frequency");
+        if (frequency == 0) throw std::runtime_error("Triangle timestamp frequency is zero");
+        D3D12_QUERY_HEAP_DESC query_desc{};
+        query_desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        query_desc.Count = timestamp_count;
+        check(device->CreateQueryHeap(&query_desc, IID_PPV_ARGS(&timestamps)), "Triangle query heap");
+        timestamp_readback = buffer(device, D3D12_HEAP_TYPE_READBACK,
+                                    D3D12_RESOURCE_STATE_COPY_DEST, timestamp_bytes);
+        std::cout << "D3D12 queue timestamp frequency: " << frequency << " Hz\n";
+    }
+
     bool ok = true;
     for (UINT frame = 0; frame < frame_count; ++frame) {
         const bool alternate = frame % 2 != 0;
@@ -369,6 +387,8 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
         std::cout << "Frame " << frame + 1 << '/' << frame_count << " | depth test: "
                   << (frame_depth ? "enabled" : "disabled (control)") << '\n';
 
+        if (timestamps)
+            list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
         if (visible)
             transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_PRESENT,
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -386,6 +406,8 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
         list->DrawIndexedInstanced(3, 1, 0, 0, 0);
         // Submit the farther triangle last so overlap verifies the depth test.
         list->DrawIndexedInstanced(3, 1, 3, 0, 0);
+        if (timestamps)
+            list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
 
         transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                    D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -397,6 +419,11 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
         destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         destination.PlacedFootprint = layout;
         list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+        if (timestamps) {
+            list->EndQuery(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
+            list->ResolveQueryData(timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0,
+                                   timestamp_count, timestamp_readback.Get(), 0);
+        }
         transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
                    visible ? D3D12_RESOURCE_STATE_PRESENT : D3D12_RESOURCE_STATE_RENDER_TARGET);
 
@@ -412,13 +439,29 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
         check(hr, "Signal triangle fence");
         if (wait != WAIT_OBJECT_0) throw std::runtime_error("Triangle fence wait failed or timed out");
         check(device->GetDeviceRemovedReason(), "Triangle device status");
+        if (timestamps) {
+            void* mapped = nullptr;
+            const D3D12_RANGE read{0, timestamp_bytes};
+            check(timestamp_readback->Map(0, &read, &mapped), "Map triangle timestamps");
+            std::array<UINT64, timestamp_count> ticks{};
+            std::memcpy(ticks.data(), mapped, timestamp_bytes);
+            const D3D12_RANGE no_write{0, 0};
+            timestamp_readback->Unmap(0, &no_write);
+            if (!std::is_sorted(ticks.begin(), ticks.end()))
+                throw std::runtime_error("Triangle timestamps are out of order");
+            const double microseconds_per_tick = 1'000'000.0 / static_cast<double>(frequency);
+            std::cout << std::fixed << std::setprecision(3)
+                      << "D3D12 queue: render " << (ticks[1] - ticks[0]) * microseconds_per_tick
+                      << " us | copy " << (ticks[2] - ticks[1]) * microseconds_per_tick
+                      << " us\n" << std::defaultfloat;
+        }
         ok &= verify_pixels(readback.Get(), layout, bytes, frame_depth, capture_path);
     }
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.9 - Pixel readback PASS"
-                                        : L"XboxBridge V0.9 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.10 - Pixel readback PASS"
+                                        : L"XboxBridge V0.10 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};
