@@ -17,8 +17,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist
-          Copy-Item build/Release/XboxBridge.exe,build/Release/BridgeInspect.exe,Tester.cmd,README.md -Destination dist
+          Copy-Item build/Release/XboxBridge.exe,build/Release/BridgeInspect.exe,build/Release/BridgeHost.exe,build/Release/BridgeGuest.dll,Tester.cmd,README.md -Destination dist
       - uses: actions/upload-artifact@v4
         with:
-          name: XboxBridge-v0.2-win-x64
+          name: XboxBridge-v0.3-win-x64
           path: dist/
