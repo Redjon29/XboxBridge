@@ -113,7 +113,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.8 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.9 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -242,8 +242,7 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
 }
 
 bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
-                  bool depth_enabled, const char* capture_path) {
-    std::cout << "Depth test: " << (depth_enabled ? "enabled" : "disabled (control)") << '\n';
+                  bool depth_enabled, const char* capture_path, UINT frame_count) {
     Window window;
     ComPtr<IDXGISwapChain1> swap;
     ComPtr<ID3D12Resource> target;
@@ -291,6 +290,9 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
     check(device->CreateRootSignature(0, signature->GetBufferPointer(),
           signature->GetBufferSize(), IID_PPV_ARGS(&root)), "Triangle root signature");
     const auto pso = pipeline(device, root.Get(), depth_enabled);
+    ComPtr<ID3D12PipelineState> alternate_pso;
+    if (frame_count > 1)
+        alternate_pso = pipeline(device, root.Get(), !depth_enabled);
     D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{};
     rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtv_desc.NumDescriptors = 1;
@@ -354,56 +356,69 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
                                     IID_PPV_ARGS(&list)), "Triangle command list");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "Triangle fence");
 
-    if (visible)
-        transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_PRESENT,
-                   D3D12_RESOURCE_STATE_RENDER_TARGET);
-    const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
-    const D3D12_RECT scissor{0, 0, width, height};
-    list->RSSetViewports(1, &viewport);
-    list->RSSetScissorRects(1, &scissor);
-    list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
-    list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-    list->ClearRenderTargetView(rtv, background, 0, nullptr);
-    list->SetGraphicsRootSignature(root.Get());
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list->IASetVertexBuffers(0, 1, &vb);
-    list->IASetIndexBuffer(&ib);
-    list->DrawIndexedInstanced(3, 1, 0, 0, 0);
-    // Submit the farther triangle last so overlap verifies the depth test.
-    list->DrawIndexedInstanced(3, 1, 3, 0, 0);
+    bool ok = true;
+    for (UINT frame = 0; frame < frame_count; ++frame) {
+        const bool alternate = frame % 2 != 0;
+        const bool frame_depth = alternate ? !depth_enabled : depth_enabled;
+        if (frame != 0) {
+            // The previous fence wait completed before these objects are reset.
+            check(allocator->Reset(), "Reset triangle allocator");
+            check(list->Reset(allocator.Get(), alternate ? alternate_pso.Get() : pso.Get()),
+                  "Reset triangle command list");
+        }
+        std::cout << "Frame " << frame + 1 << '/' << frame_count << " | depth test: "
+                  << (frame_depth ? "enabled" : "disabled (control)") << '\n';
 
-    transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-               D3D12_RESOURCE_STATE_COPY_SOURCE);
-    D3D12_TEXTURE_COPY_LOCATION source{};
-    source.pResource = target.Get();
-    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    D3D12_TEXTURE_COPY_LOCATION destination{};
-    destination.pResource = readback.Get();
-    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    destination.PlacedFootprint = layout;
-    list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-    if (visible)
+        if (visible)
+            transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_PRESENT,
+                       D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
+        const D3D12_RECT scissor{0, 0, width, height};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        list->ClearRenderTargetView(rtv, background, 0, nullptr);
+        list->SetGraphicsRootSignature(root.Get());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->IASetVertexBuffers(0, 1, &vb);
+        list->IASetIndexBuffer(&ib);
+        list->DrawIndexedInstanced(3, 1, 0, 0, 0);
+        // Submit the farther triangle last so overlap verifies the depth test.
+        list->DrawIndexedInstanced(3, 1, 3, 0, 0);
+
+        transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION source{};
+        source.pResource = target.Get();
+        source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource = readback.Get();
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        destination.PlacedFootprint = layout;
+        list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
         transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
-                   D3D12_RESOURCE_STATE_PRESENT);
+                   visible ? D3D12_RESOURCE_STATE_PRESENT : D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-    check(list->Close(), "Close triangle command list");
-    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!event) throw std::runtime_error("Create triangle fence event");
-    ID3D12CommandList* commands[] = {list.Get()};
-    queue->ExecuteCommandLists(1, commands);
-    HRESULT hr = queue->Signal(fence.Get(), 1);
-    if (SUCCEEDED(hr)) hr = fence->SetEventOnCompletion(1, event);
-    const DWORD wait = SUCCEEDED(hr) ? WaitForSingleObject(event, 15000) : WAIT_FAILED;
-    CloseHandle(event);
-    check(hr, "Signal triangle fence");
-    if (wait != WAIT_OBJECT_0) throw std::runtime_error("Triangle fence wait failed or timed out");
-    check(device->GetDeviceRemovedReason(), "Triangle device status");
-    const bool ok = verify_pixels(readback.Get(), layout, bytes, depth_enabled, capture_path);
+        check(list->Close(), "Close triangle command list");
+        HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!event) throw std::runtime_error("Create triangle fence event");
+        ID3D12CommandList* commands[] = {list.Get()};
+        queue->ExecuteCommandLists(1, commands);
+        HRESULT hr = queue->Signal(fence.Get(), frame + 1);
+        if (SUCCEEDED(hr)) hr = fence->SetEventOnCompletion(frame + 1, event);
+        const DWORD wait = SUCCEEDED(hr) ? WaitForSingleObject(event, 15000) : WAIT_FAILED;
+        CloseHandle(event);
+        check(hr, "Signal triangle fence");
+        if (wait != WAIT_OBJECT_0) throw std::runtime_error("Triangle fence wait failed or timed out");
+        check(device->GetDeviceRemovedReason(), "Triangle device status");
+        ok &= verify_pixels(readback.Get(), layout, bytes, frame_depth, capture_path);
+    }
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.8 - Pixel readback PASS"
-                                        : L"XboxBridge V0.8 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.9 - Pixel readback PASS"
+                                        : L"XboxBridge V0.9 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};

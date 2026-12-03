@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
->rapport.txt echo XboxBridge V0.8
+>rapport.txt echo XboxBridge V0.9
 XboxBridge.exe --self-test >>rapport.txt 2>&1
 set gpu=%errorlevel%
 >>rapport.txt echo GPU test exit code: %gpu%

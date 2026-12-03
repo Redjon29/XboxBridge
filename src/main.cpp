@@ -73,7 +73,7 @@ bool gpu_test(ID3D12Device* d) {
     down->Unmap(0,&empty);
     return ok;
 }
-bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible, bool depth_enabled, const char* capture_path);
+bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible, bool depth_enabled, const char* capture_path, UINT frame_count);
 
 int main(int argc,char** argv) {
     const std::string mode = argc >= 2 ? argv[1] : "";
@@ -81,16 +81,17 @@ int main(int argc,char** argv) {
     const bool triangle = mode == "--triangle";
     const bool depth_control = mode == "--triangle-depth-control";
     const bool capture = mode == "--triangle-capture";
-    const bool warp = mode == "--triangle-test-warp" || depth_control || capture;
+    const bool repeat = mode == "--triangle-repeat-warp";
+    const bool warp = mode == "--triangle-test-warp" || depth_control || capture || repeat;
     if (argc > 3 || (argc == 3 && !triangle && !capture) ||
         (argc == 2 && capture) || (argc >= 2 && !test && !triangle && !warp)) {
         std::cerr << "Usage: XboxBridge [--self-test | --triangle [BMP] | --triangle-test-warp | "
-                     "--triangle-depth-control | --triangle-capture BMP]\n";
+                     "--triangle-depth-control | --triangle-capture BMP | --triangle-repeat-warp]\n";
         return 2;
     }
     const char* capture_path = argc == 3 ? argv[2] : nullptr;
     try {
-        std::cout<<"XboxBridge 0.8 | Windows host lab\n";
+        std::cout<<"XboxBridge 0.9 | Windows host lab\n";
         int regs[4]{}; char cpu[49]{};
         __cpuid(regs,static_cast<int>(0x80000000u));
         if(static_cast<unsigned>(regs[0])>=0x80000004u)
@@ -112,7 +113,7 @@ int main(int argc,char** argv) {
             check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
                                    IID_PPV_ARGS(&device)), "Create WARP D3D12 device");
             std::cout << "Triangle adapter: WARP (software)\n";
-            return run_triangle(device.Get(), factory.Get(), false, !depth_control, capture_path) ? 0 : 5;
+            return run_triangle(device.Get(), factory.Get(), false, !depth_control, capture_path, repeat ? 8u : 1u) ? 0 : 5;
         }
         ComPtr<ID3D12Device> selected; SIZE_T best=0;
         for(UINT i=0;;++i) {
@@ -138,7 +139,7 @@ int main(int argc,char** argv) {
         }
         if(!test && !triangle) { std::cout<<"Probe complete. No Xbox OS or game loaded.\n"; return 0; }
         if(!selected) { std::cerr<<"No hardware D3D12 device\n"; return 3; }
-        if (triangle) return run_triangle(selected.Get(), factory.Get(), true, true, capture_path) ? 0 : 5;
+        if (triangle) return run_triangle(selected.Get(), factory.Get(), true, true, capture_path, 1) ? 0 : 5;
         bool ok=gpu_test(selected.Get());
         std::cout<<"GPU round-trip: "<<(ok?"PASS":"FAIL")<<"\n"; return ok?0:4;
     } catch(const std::exception& e){ std::cerr<<e.what()<<"\n"; return 1; }

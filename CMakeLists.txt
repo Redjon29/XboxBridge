@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(XboxBridge VERSION 0.8.0 LANGUAGES CXX)
+project(XboxBridge VERSION 0.9.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Windows x64 required")
 endif()
@@ -36,3 +36,5 @@ add_test(NAME triangle_capture_warp COMMAND ${CMAKE_COMMAND}
   "-DIMAGE=${CMAKE_CURRENT_BINARY_DIR}/triangle-warp.bmp"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_capture.cmake")
 set_tests_properties(triangle_capture_warp PROPERTIES TIMEOUT 60)
+add_test(NAME triangle_repeat_warp COMMAND XboxBridge --triangle-repeat-warp)
+set_tests_properties(triangle_repeat_warp PROPERTIES TIMEOUT 60)
