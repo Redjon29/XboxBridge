@@ -19,19 +19,21 @@ namespace {
 constexpr UINT width = 641;
 constexpr UINT height = 360;
 constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr DXGI_FORMAT depth_format = DXGI_FORMAT_D32_FLOAT;
 constexpr float background[] = {0, 0, 0, 1};
-struct Vertex { float x, y; };
+struct Vertex { float x, y, z; };
 constexpr Vertex vertices[] = {
-    {-1.0f, 1.0f}, // Deliberately skipped by the index buffer.
-    {0.0f, 0.75f}, {0.75f, -0.75f}, {-0.75f, -0.75f}
+    {-1.0f, 1.0f, 0.0f}, // Deliberately skipped by the index buffer.
+    {0.0f, 0.75f, 0.25f}, {0.75f, -0.75f, 0.25f}, {-0.75f, -0.75f, 0.25f},
+    {0.125f, 0.75f, 0.75f}, {0.875f, -0.75f, 0.75f}, {-0.625f, -0.75f, 0.75f}
 };
-constexpr std::uint16_t indices[] = {1, 2, 3};
+constexpr std::uint16_t indices[] = {1, 2, 3, 4, 5, 6};
 constexpr char shader[] = R"(
-float4 VS(float2 position : POSITION) : SV_Position {
-    return float4(position, 0, 1);
+float4 VS(float3 position : POSITION) : SV_Position {
+    return float4(position, 1);
 }
-float4 PS() : SV_Target {
-    return float4(0, 1, 1, 1);
+float4 PS(float4 position : SV_Position) : SV_Target {
+    return position.z < 0.5 ? float4(0, 1, 1, 1) : float4(1, 0, 0, 1);
 }
 )";
 
@@ -62,15 +64,17 @@ ComPtr<ID3D12PipelineState> pipeline(ID3D12Device* device, ID3D12RootSignature* 
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     desc.RasterizerState.DepthClipEnable = TRUE;
-    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    desc.DepthStencilState.DepthEnable = TRUE;
+    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    desc.DSVFormat = depth_format;
     desc.DepthStencilState.FrontFace = {
         D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
         D3D12_COMPARISON_FUNC_ALWAYS
     };
     desc.DepthStencilState.BackFace = desc.DepthStencilState.FrontFace;
     const D3D12_INPUT_ELEMENT_DESC position{
-        "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0
+        "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0
     };
     desc.InputLayout = {&position, 1};
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -106,7 +110,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.5 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.6 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -132,10 +136,11 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
     check(readback->Map(0, &read, &mapped), "Map triangle readback");
     using Pixel = std::array<unsigned char, 4>;
     constexpr Pixel cyan{0, 255, 255, 255};
+    constexpr Pixel red{255, 0, 0, 255};
     constexpr Pixel black{0, 0, 0, 255};
     struct Sample { UINT x, y; Pixel expected; };
     constexpr Sample samples[] = {
-        {320, 100, cyan}, {240, 240, cyan}, {400, 240, cyan},
+        {320, 100, cyan}, {240, 240, cyan}, {400, 240, cyan}, {570, 305, red},
         {16, 16, black}, {624, 180, black}, {320, 340, black}
     };
     const auto* image = static_cast<const unsigned char*>(mapped) + layout.Offset;
@@ -156,6 +161,7 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
     constexpr double center = width * 0.5;
     constexpr double margin = 1.0;
     UINT cyan_count = 0;
+    UINT red_count = 0;
     UINT mismatches = 0;
     for (UINT y = 0; y < height; ++y) {
         const double py = y + 0.5;
@@ -163,18 +169,27 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
         const auto* row = image + y * layout.Footprint.RowPitch;
         for (UINT x = 0; x < width; ++x) {
             const double px = x + 0.5;
-            const double edge = std::min({bottom - py, half_span - (px - center),
-                                         half_span + (px - center)});
+            const auto edge_distance = [&](double midpoint) {
+                return std::min({bottom - py, half_span - (px - midpoint),
+                                 half_span + (px - midpoint)});
+            };
+            const double near_edge = edge_distance(center);
+            const double far_edge = edge_distance(center + width / 16.0);
             const auto* p = row + x * 4;
             const Pixel pixel{p[0], p[1], p[2], p[3]};
             const bool is_cyan = pixel == cyan;
             const bool is_black = pixel == black;
+            const bool is_red = pixel == red;
             cyan_count += is_cyan;
-            mismatches += (!is_cyan && !is_black) ||
-                          (edge > margin && !is_cyan) || (edge < -margin && !is_black);
+            red_count += is_red;
+            const bool cyan_allowed = near_edge >= -margin;
+            const bool red_allowed = near_edge <= margin && far_edge >= -margin;
+            const bool black_allowed = near_edge <= margin && far_edge <= margin;
+            mismatches += !(is_cyan && cyan_allowed) && !(is_red && red_allowed) &&
+                          !(is_black && black_allowed);
         }
     }
-    std::cout << "Coverage: " << cyan_count << " cyan pixels, " << mismatches
+    std::cout << "Coverage: " << cyan_count << " cyan pixels, " << red_count << " red pixels, " << mismatches
               << " mismatches across " << width * height << " pixels"
               << " (row pitch " << layout.Footprint.RowPitch << " bytes)\n";
     ok &= mismatches == 0;
@@ -254,6 +269,32 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     const D3D12_VERTEX_BUFFER_VIEW vb{address, sizeof(vertices), sizeof(Vertex)};
     const D3D12_INDEX_BUFFER_VIEW ib{address + sizeof(vertices), sizeof(indices), DXGI_FORMAT_R16_UINT};
 
+    D3D12_DESCRIPTOR_HEAP_DESC dsv_desc{};
+    dsv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    dsv_desc.NumDescriptors = 1;
+    ComPtr<ID3D12DescriptorHeap> dsv_heap;
+    check(device->CreateDescriptorHeap(&dsv_desc, IID_PPV_ARGS(&dsv_heap)), "Triangle DSV heap");
+    const auto dsv = dsv_heap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_HEAP_PROPERTIES depth_heap{};
+    depth_heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    depth_heap.CreationNodeMask = depth_heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC depth_desc{};
+    depth_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    depth_desc.Width = width;
+    depth_desc.Height = height;
+    depth_desc.DepthOrArraySize = depth_desc.MipLevels = 1;
+    depth_desc.Format = depth_format;
+    depth_desc.SampleDesc.Count = 1;
+    depth_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    D3D12_CLEAR_VALUE clear_depth{};
+    clear_depth.Format = depth_format;
+    clear_depth.DepthStencil.Depth = 1.0f;
+    ComPtr<ID3D12Resource> depth;
+    check(device->CreateCommittedResource(&depth_heap, D3D12_HEAP_FLAG_NONE, &depth_desc,
+              D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear_depth, IID_PPV_ARGS(&depth)),
+          "Triangle depth buffer");
+    device->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+
     const auto target_desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
     UINT64 bytes = 0;
@@ -276,13 +317,16 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     const D3D12_RECT scissor{0, 0, width, height};
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &scissor);
-    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     list->ClearRenderTargetView(rtv, background, 0, nullptr);
     list->SetGraphicsRootSignature(root.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list->IASetVertexBuffers(0, 1, &vb);
     list->IASetIndexBuffer(&ib);
     list->DrawIndexedInstanced(3, 1, 0, 0, 0);
+    // Submit the farther triangle last so overlap verifies the depth test.
+    list->DrawIndexedInstanced(3, 1, 3, 0, 0);
 
     transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -314,8 +358,8 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.5 - Pixel readback PASS"
-                                        : L"XboxBridge V0.5 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.6 - Pixel readback PASS"
+                                        : L"XboxBridge V0.6 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};

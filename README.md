@@ -1,11 +1,11 @@
 # XboxBridge
 Laboratoire expérimental Windows x64. Aucun firmware, clé, jeu ou SDK propriétaire inclus. Ce projet ne lance pas encore de jeu Xbox et ne modifie pas l'identité de la machine.
 
-## V0.5
+## V0.6
 
-Extraire l’artefact `XboxBridge-v0.5-win-x64` de GitHub Actions et double-cliquer sur `Tester.cmd`. Le testeur exécute les diagnostics V0.3, ouvre la fenêtre D3D12, puis affiche le rapport après fermeture de la fenêtre. `rapport.txt` contient les valeurs RGBA des pixels contrôlés et les codes de sortie. `XboxBridge.exe --triangle` lance uniquement la démo sur un GPU matériel compatible D3D12 FL12_0.
+Extraire l’artefact `XboxBridge-v0.6-win-x64` de GitHub Actions et double-cliquer sur `Tester.cmd`. Le testeur exécute les diagnostics V0.3, ouvre la fenêtre D3D12, puis affiche le rapport après fermeture de la fenêtre. `rapport.txt` contient les valeurs RGBA des pixels contrôlés et les codes de sortie. `XboxBridge.exe --triangle` lance uniquement la démo sur un GPU matériel compatible D3D12 FL12_0.
 
-Le triangle cyan est dessiné sur fond noir avec des tampons de sommets et d’indices et un appel `DrawIndexedInstanced`. Avant la présentation Win32, la même image est copiée vers un tampon de lecture. Après attente de la fence, le programme vérifie trois pixels à l’intérieur et trois à l’extérieur du triangle, tous éloignés des bords. Il contrôle aussi la couleur et la couverture géométrique de chacun des 230 760 pixels, avec une tolérance d’un pixel pour les comparaisons aux bords. La largeur de 641 pixels force un remplissage en fin de ligne dans le tampon de lecture. Le test `XboxBridge.exe --triangle-test-warp` utilise le même rendu et la même vérification sur une cible hors écran avec le rasteriseur logiciel WARP. Il fonctionne en CI sans fenêtre ni GPU physique.
+Deux triangles indexés sont dessinés sur fond noir avec `DrawIndexedInstanced` et un tampon de profondeur D32_FLOAT. Le triangle cyan est soumis en premier et le triangle rouge, plus éloigné, en second. Le rouge apparaît à droite du cyan, tandis que le test de profondeur `LESS` doit préserver le cyan dans leur zone de recouvrement. Avant la présentation Win32, la même image est copiée vers un tampon de lecture. Après attente de la fence, le programme vérifie trois pixels cyan, un pixel rouge et trois pixels sur le fond, tous éloignés des bords. Il contrôle aussi la couleur et la couverture géométrique de chacun des 230 760 pixels, avec une tolérance d’un pixel pour les comparaisons aux bords des triangles. La largeur de 641 pixels force un remplissage en fin de ligne dans le tampon de lecture. Le test `XboxBridge.exe --triangle-test-warp` utilise le même rendu et la même vérification sur une cible hors écran avec le rasteriseur logiciel WARP. Il fonctionne en CI sans fenêtre ni GPU physique.
 
 ### Validation V0.4 sur matériel Windows
 
