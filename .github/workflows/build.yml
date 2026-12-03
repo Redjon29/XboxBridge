@@ -18,7 +18,26 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist
           Copy-Item build/Release/XboxBridge.exe,build/Release/BridgeInspect.exe,build/Release/BridgeHost.exe,build/Release/BridgeGuest.dll,Tester.cmd,README.md,build/triangle-warp.bmp -Destination dist
+      - name: Test the packaged files
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse dist 'package smoke'
+          $package = Get-Item -LiteralPath 'package smoke'
+          & (Join-Path $package.FullName 'Tester.cmd') --warp
+          if ($LASTEXITCODE -ne 0) { throw "Packaged tester failed with exit code $LASTEXITCODE" }
+          foreach ($file in 'rapport.txt','triangle.bmp') {
+            if (!(Test-Path -LiteralPath (Join-Path $package.FullName $file) -PathType Leaf)) {
+              throw "Packaged tester did not produce $file"
+            }
+          }
+          Rename-Item -LiteralPath (Join-Path $package.FullName 'BridgeGuest.dll') -NewName 'BridgeGuest.disabled'
+          & (Join-Path $package.FullName 'Tester.cmd') --warp
+          if ($LASTEXITCODE -ne 1) { throw "Missing guest must fail the packaged tester with exit code 1" }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $package.FullName 'rapport.txt')
+          if ($report -notmatch 'Guest host exit code: [1-9][0-9]*') {
+            throw "Packaged tester did not report the missing guest"
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: XboxBridge-v0.10-win-x64
+          name: XboxBridge-v1.0-win-x64
           path: dist/

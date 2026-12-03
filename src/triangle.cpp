@@ -114,7 +114,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.10 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V1.0 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -460,8 +460,8 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible,
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.10 - Pixel readback PASS"
-                                        : L"XboxBridge V0.10 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V1.0 - Pixel readback PASS"
+                                        : L"XboxBridge V1.0 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};
