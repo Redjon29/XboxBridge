@@ -1,13 +1,13 @@
 # XboxBridge
 Laboratoire expérimental Windows x64. Aucun firmware, clé, jeu ou SDK propriétaire inclus. Ce projet ne lance pas encore de jeu Xbox et ne modifie pas l'identité de la machine.
 
-## V0.4
+## V0.5
 
-Extraire l’artefact `XboxBridge-v0.4-win-x64` de GitHub Actions et double-cliquer sur `Tester.cmd`. Le testeur exécute les diagnostics V0.3, ouvre la fenêtre D3D12, puis affiche le rapport après fermeture de la fenêtre. `rapport.txt` contient les valeurs RGBA des pixels contrôlés et les codes de sortie. `XboxBridge.exe --triangle` lance uniquement la démo sur un GPU matériel compatible D3D12 FL12_0.
+Extraire l’artefact `XboxBridge-v0.5-win-x64` de GitHub Actions et double-cliquer sur `Tester.cmd`. Le testeur exécute les diagnostics V0.3, ouvre la fenêtre D3D12, puis affiche le rapport après fermeture de la fenêtre. `rapport.txt` contient les valeurs RGBA des pixels contrôlés et les codes de sortie. `XboxBridge.exe --triangle` lance uniquement la démo sur un GPU matériel compatible D3D12 FL12_0.
 
-Le triangle cyan est dessiné sur fond noir par un appel `DrawInstanced`. Avant la présentation Win32, la même image est copiée vers un tampon de lecture. Après attente de la fence, le programme vérifie trois pixels à l’intérieur et trois à l’extérieur du triangle, tous éloignés des bords. Le test `XboxBridge.exe --triangle-test-warp` utilise le même rendu et la même vérification sur une cible hors écran avec le rasteriseur logiciel WARP. Il fonctionne en CI sans fenêtre ni GPU physique.
+Le triangle cyan est dessiné sur fond noir avec des tampons de sommets et d’indices et un appel `DrawIndexedInstanced`. Avant la présentation Win32, la même image est copiée vers un tampon de lecture. Après attente de la fence, le programme vérifie trois pixels à l’intérieur et trois à l’extérieur du triangle, tous éloignés des bords. Il contrôle aussi la couleur et la couverture géométrique de chacun des 230 760 pixels, avec une tolérance d’un pixel pour les comparaisons aux bords. La largeur de 641 pixels force un remplissage en fin de ligne dans le tampon de lecture. Le test `XboxBridge.exe --triangle-test-warp` utilise le même rendu et la même vérification sur une cible hors écran avec le rasteriseur logiciel WARP. Il fonctionne en CI sans fenêtre ni GPU physique.
 
-### Validation sur matériel Windows
+### Validation V0.4 sur matériel Windows
 
 Le rapport de test V0.4 sur Ryzen 7 7800X3D et Radeon RX 6800 XT (D3D12 FL12_0) confirme les six valeurs RGBA attendues. Les trois pixels du triangle sont cyan (0, 255, 255, 255) et les trois pixels du fond sont noirs (0, 0, 0, 255). Le test du triangle, le transfert GPU de 4096 octets, l’analyse des imports et les tests du module invité se terminent tous avec un code de sortie de 0.
 
@@ -19,7 +19,7 @@ Le rapport de test V0.4 sur Ryzen 7 7800X3D et Radeon RX 6800 XT (D3D12 FL12_0) 
 | Géométrie | Tampon de sommets statique et pipeline D3D12 | Tampon de sommets statique et pipeline D3D12 |
 | Présentation | `PresentX` sur la file de commandes | Chaîne DXGI via `CreateSwapChainForHwnd`, puis `Present` |
 
-XboxBridge utilise les interfaces PC et génère les positions avec `SV_VertexID`. Le test valide le rendu Windows et la copie des pixels. Aucun binaire Xbox n’a été exécuté.
+XboxBridge utilise les interfaces PC avec une géométrie indexée. Le test valide le rendu Windows et la copie des pixels. Aucun binaire Xbox n’a été exécuté.
 
 Sources Microsoft [catalogue](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/gdk-samples-list.md), [Xbox](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/IntroGraphics/SimpleTriangle/DeviceResources.cpp), [PC](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/IntroGraphics/SimpleTriangleDesktop/DeviceResources.cpp), [lecture D3D12](https://learn.microsoft.com/en-us/windows/win32/direct3d12/readback-data-using-heaps).
 

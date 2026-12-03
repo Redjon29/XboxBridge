@@ -85,7 +85,7 @@ int main(int argc,char** argv) {
         return 2;
     }
     try {
-        std::cout<<"XboxBridge 0.4 | Windows host lab\n";
+        std::cout<<"XboxBridge 0.5 | Windows host lab\n";
         int regs[4]{}; char cpu[49]{};
         __cpuid(regs,static_cast<int>(0x80000000u));
         if(static_cast<unsigned>(regs[0])>=0x80000004u)

@@ -3,7 +3,10 @@
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
@@ -13,16 +16,19 @@ ComPtr<ID3D12Resource> buffer(ID3D12Device*, D3D12_HEAP_TYPE,
                              D3D12_RESOURCE_STATES, UINT64);
 
 namespace {
-constexpr UINT width = 640;
+constexpr UINT width = 641;
 constexpr UINT height = 360;
 constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr float background[] = {0, 0, 0, 1};
+struct Vertex { float x, y; };
+constexpr Vertex vertices[] = {
+    {-1.0f, 1.0f}, // Deliberately skipped by the index buffer.
+    {0.0f, 0.75f}, {0.75f, -0.75f}, {-0.75f, -0.75f}
+};
+constexpr std::uint16_t indices[] = {1, 2, 3};
 constexpr char shader[] = R"(
-float4 VS(uint id : SV_VertexID) : SV_Position {
-    const float2 positions[3] = {
-        float2(0, 0.75), float2(0.75, -0.75), float2(-0.75, -0.75)
-    };
-    return float4(positions[id], 0, 1);
+float4 VS(float2 position : POSITION) : SV_Position {
+    return float4(position, 0, 1);
 }
 float4 PS() : SV_Target {
     return float4(0, 1, 1, 1);
@@ -63,6 +69,10 @@ ComPtr<ID3D12PipelineState> pipeline(ID3D12Device* device, ID3D12RootSignature* 
         D3D12_COMPARISON_FUNC_ALWAYS
     };
     desc.DepthStencilState.BackFace = desc.DepthStencilState.FrontFace;
+    const D3D12_INPUT_ELEMENT_DESC position{
+        "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0
+    };
+    desc.InputLayout = {&position, 1};
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.NumRenderTargets = 1;
     desc.RTVFormats[0] = format;
@@ -96,7 +106,7 @@ struct Window {
         RECT rect{0, 0, width, height};
         if (!AdjustWindowRect(&rect, style, FALSE))
             throw std::runtime_error("Adjust triangle window");
-        handle = CreateWindowExW(0, name, L"XboxBridge V0.4 - D3D12", style,
+        handle = CreateWindowExW(0, name, L"XboxBridge V0.5 - D3D12", style,
                                   CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
                                   rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
         if (!handle) throw std::runtime_error("Create triangle window");
@@ -139,6 +149,35 @@ bool verify_pixels(ID3D12Resource* readback, const D3D12_PLACED_SUBRESOURCE_FOOT
                   << +p[0] << ' ' << +p[1] << ' ' << +p[2] << ' ' << +p[3]
                   << (matches ? " PASS\n" : " FAIL\n");
     }
+    // Test pixel centers against the expected screen-space edges. The margin
+    // accommodates subpixel rounding at the edges on different adapters.
+    constexpr double top = height * 0.125;
+    constexpr double bottom = height * 0.875;
+    constexpr double center = width * 0.5;
+    constexpr double margin = 1.0;
+    UINT cyan_count = 0;
+    UINT mismatches = 0;
+    for (UINT y = 0; y < height; ++y) {
+        const double py = y + 0.5;
+        const double half_span = (py - top) * width / (2.0 * height);
+        const auto* row = image + y * layout.Footprint.RowPitch;
+        for (UINT x = 0; x < width; ++x) {
+            const double px = x + 0.5;
+            const double edge = std::min({bottom - py, half_span - (px - center),
+                                         half_span + (px - center)});
+            const auto* p = row + x * 4;
+            const Pixel pixel{p[0], p[1], p[2], p[3]};
+            const bool is_cyan = pixel == cyan;
+            const bool is_black = pixel == black;
+            cyan_count += is_cyan;
+            mismatches += (!is_cyan && !is_black) ||
+                          (edge > margin && !is_cyan) || (edge < -margin && !is_black);
+        }
+    }
+    std::cout << "Coverage: " << cyan_count << " cyan pixels, " << mismatches
+              << " mismatches across " << width * height << " pixels"
+              << " (row pitch " << layout.Footprint.RowPitch << " bytes)\n";
+    ok &= mismatches == 0;
     const D3D12_RANGE written{0, 0};
     readback->Unmap(0, &written);
     return ok;
@@ -185,6 +224,7 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     }
 
     D3D12_ROOT_SIGNATURE_DESC root_desc{};
+    root_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> signature;
     check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
                                       &signature, nullptr), "Serialize triangle root signature");
@@ -199,6 +239,20 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     check(device->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&rtv_heap)), "Triangle RTV heap");
     const auto rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
     device->CreateRenderTargetView(target.Get(), nullptr, rtv);
+
+    constexpr SIZE_T geometry_bytes = sizeof(vertices) + sizeof(indices);
+    const auto geometry = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
+                                 D3D12_RESOURCE_STATE_GENERIC_READ, geometry_bytes);
+    const D3D12_RANGE no_read{0, 0};
+    void* data = nullptr;
+    check(geometry->Map(0, &no_read, &data), "Map triangle geometry");
+    std::memcpy(data, vertices, sizeof(vertices));
+    std::memcpy(static_cast<unsigned char*>(data) + sizeof(vertices), indices, sizeof(indices));
+    const D3D12_RANGE geometry_range{0, geometry_bytes};
+    geometry->Unmap(0, &geometry_range);
+    const auto address = geometry->GetGPUVirtualAddress();
+    const D3D12_VERTEX_BUFFER_VIEW vb{address, sizeof(vertices), sizeof(Vertex)};
+    const D3D12_INDEX_BUFFER_VIEW ib{address + sizeof(vertices), sizeof(indices), DXGI_FORMAT_R16_UINT};
 
     const auto target_desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
@@ -226,7 +280,9 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     list->ClearRenderTargetView(rtv, background, 0, nullptr);
     list->SetGraphicsRootSignature(root.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list->DrawInstanced(3, 1, 0, 0);
+    list->IASetVertexBuffers(0, 1, &vb);
+    list->IASetIndexBuffer(&ib);
+    list->DrawIndexedInstanced(3, 1, 0, 0, 0);
 
     transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -258,8 +314,8 @@ bool run_triangle(ID3D12Device* device, IDXGIFactory4* factory, bool visible) {
     std::cout << "Triangle pixel readback: " << (ok ? "PASS" : "FAIL") << std::endl;
 
     if (visible) {
-        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.4 - Pixel readback PASS"
-                                        : L"XboxBridge V0.4 - Pixel readback FAIL");
+        SetWindowTextW(window.handle, ok ? L"XboxBridge V0.5 - Pixel readback PASS"
+                                        : L"XboxBridge V0.5 - Pixel readback FAIL");
         ShowWindow(window.handle, SW_SHOW);
         check(swap->Present(1, 0), "Present triangle");
         MSG message{};
