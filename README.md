@@ -7,6 +7,10 @@ Extraire l’artefact `XboxBridge-v0.4-win-x64` de GitHub Actions et double-cliq
 
 Le triangle cyan est dessiné sur fond noir par un appel `DrawInstanced`. Avant la présentation Win32, la même image est copiée vers un tampon de lecture. Après attente de la fence, le programme vérifie trois pixels à l’intérieur et trois à l’extérieur du triangle, tous éloignés des bords. Le test `XboxBridge.exe --triangle-test-warp` utilise le même rendu et la même vérification sur une cible hors écran avec le rasteriseur logiciel WARP. Il fonctionne en CI sans fenêtre ni GPU physique.
 
+### Validation sur matériel Windows
+
+Le rapport de test V0.4 sur Ryzen 7 7800X3D et Radeon RX 6800 XT (D3D12 FL12_0) confirme les six valeurs RGBA attendues. Les trois pixels du triangle sont cyan (0, 255, 255, 255) et les trois pixels du fond sont noirs (0, 0, 0, 255). Le test du triangle, le transfert GPU de 4096 octets, l’analyse des imports et les tests du module invité se terminent tous avec un code de sortie de 0.
+
 ### Comparaison des exemples publics Microsoft
 
 | Étape | Xbox GDK SimpleTriangle | PC SimpleTriangleDesktop |
